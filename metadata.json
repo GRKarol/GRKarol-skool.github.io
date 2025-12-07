@@ -1,0 +1,7 @@
+{
+  "name": "Successometer",
+  "description": "A simple tool to define your goals and measure your real progress.",
+  "requestFramePermissions": [
+    "microphone"
+  ]
+}
