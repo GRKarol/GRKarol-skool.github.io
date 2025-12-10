@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, Type, GenerateContentResponse } from "@google/genai";
 import { AnalysisResult, QuestionData, SufficiencyCheckResult } from "../types";
 
 // This function runs on the server, not in the browser.
@@ -12,6 +12,26 @@ if (!apiKey) {
 
 const ai = new GoogleGenAI({ apiKey });
 const model = 'gemini-2.5-flash';
+
+// Helper to handle transient "Model overloaded" (503) errors
+const callWithRetry = async <T>(fn: () => Promise<T>, retries = 3, delay = 2000): Promise<T> => {
+  try {
+    return await fn();
+  } catch (error: any) {
+    // Check for 503 or "overloaded" in message
+    const isOverloaded = 
+      error.status === 503 || 
+      error.code === 503 || 
+      (error.message && (error.message.includes('overloaded') || error.message.includes('503')));
+
+    if (retries > 0 && isOverloaded) {
+      console.warn(`Model overloaded. Retrying in ${delay}ms... (${retries} retries left)`);
+      await new Promise(resolve => setTimeout(resolve, delay));
+      return callWithRetry(fn, retries - 1, delay * 2);
+    }
+    throw error;
+  }
+};
 
 // This is the Vercel Serverless Function handler
 export default async function handler(req: any, res: any) {
@@ -59,7 +79,7 @@ const generateAssessmentQuestions = async (userDefinition: string, age: string):
       Output strictly a JSON array of objects fitting the schema.
     `;
 
-    const response = await ai.models.generateContent({
+    const response = await callWithRetry<GenerateContentResponse>(() => ai.models.generateContent({
       model,
       contents: prompt,
       config: {
@@ -78,7 +98,7 @@ const generateAssessmentQuestions = async (userDefinition: string, age: string):
           },
         },
       },
-    });
+    }));
 
     const text = response.text;
     if (!text) throw new Error("No response from AI");
@@ -107,7 +127,7 @@ const checkSufficiencyAndGenerateMore = async (
       Output JSON.
     `;
 
-    const response = await ai.models.generateContent({
+    const response = await callWithRetry<GenerateContentResponse>(() => ai.models.generateContent({
       model,
       contents: [{ text: transcript }, { text: prompt }],
       config: {
@@ -133,7 +153,7 @@ const checkSufficiencyAndGenerateMore = async (
           required: ["sufficient"]
         },
       },
-    });
+    }));
 
     const text = response.text;
     if (!text) throw new Error("No sufficiency check response");
@@ -164,7 +184,7 @@ const analyzeSuccessLevel = async (
       Important: The output MUST be in English.
     `;
 
-    const response = await ai.models.generateContent({
+    const response = await callWithRetry<GenerateContentResponse>(() => ai.models.generateContent({
       model,
       contents: [{ text: transcript }, { text: prompt }],
       config: {
@@ -180,7 +200,7 @@ const analyzeSuccessLevel = async (
           required: ["definitionSummary", "score", "improvements", "detailedFeedback"]
         },
       },
-    });
+    }));
 
     const text = response.text;
     if (!text) throw new Error("No analysis generated");
